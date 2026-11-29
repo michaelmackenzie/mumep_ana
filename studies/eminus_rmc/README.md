@@ -63,7 +63,9 @@ control region (set 4075, 94-105 MeV/c) is dominated by RMC and measures three q
 - the spectrum power n (`RMCPower`: n = 2 +- 0.5 at theta = +-1, shape only)
 - a lowered endpoint (`RMCEndpoint`: kmax - 0.5 MeV at theta = -1, shape only, one-sided)
 
-All results are for the Run 1A exposure. The plots use control region fits only. The signal region is fit
+All results are for the Run 1A exposure with the reduced tracker samples (`r0102`, `REDUCED_TRACKER` in
+`analysis/combine/samples.py`; updated 2026-11-25). The nominal tracker results of 2026-10-18 are kept in
+`figures_nominal_tracker/` and `analysis/combine/rmc_studies/mumem_75_nominal_tracker/`. The plots use control region fits only. The signal region is fit
 separately: the control region result is extrapolated to it as an RMC rate and shape uncertainty
 (`rmc_sr_prediction`).
 
@@ -71,7 +73,8 @@ Outputs in `figures/` (pdf and png):
 - `rmc_spectrum_variations`: the extrapolation lever arm, i.e. the shapes of the RMC momentum distribution in the control region (e+) and the signal
   region (e-) for n = 1.5 and 2.5 and for kmax - 0.5 MeV, relative to the nominal.
 - `rmc_cr_fit`: the control region Asimov data with the post-fit model (RMC rate and spectrum free) and its 68% band,
-  from sampling the fit covariance. The RMC yield there is known to about +-6%.
+  from sampling the fit covariance. The control region has 152 RMC events (239 with the nominal
+  tracker), and their yield is known to about +-8% (+-6%).
 - `rmc_cr_likelihood`: -2 Delta ln L profiles in the control region.
   - Spectrum power n, with the RMC rate free and fixed.
   - RMC rate, with the spectrum free and with n fixed.
@@ -79,27 +82,26 @@ Outputs in `figures/` (pdf and png):
 
   The curves with the other parameter free or fixed are nearly identical, so the rate and the shape are nearly
   uncorrelated.
-- `rmc_cr_endpoint`: the endpoint shift in the control region. It is constrained when n is fixed (> -0.49 MeV at 68%
-  CL, > -0.80 MeV at 95% CL one-sided). It is degenerate with n when both are free (the 2D contours).
+- `rmc_cr_endpoint`: the endpoint shift in the control region. It is constrained when n is fixed (> -0.60 MeV at 68%
+  CL, > -0.97 MeV at 95% CL one-sided). It is degenerate with n when both are free (the 2D contours).
 - `rmc_sr_prediction`: the signal-region RMC predicted from the control region, without a simultaneous fit.
   - The yield / nominal, sampled from the control region likelihood with the endpoint fixed or lowered by up to
     0.5 MeV (the `rmc_sr_prescription.py` procedure, repeated with its seed). The script prints the quantiles next
-    to `prescription.json` as a check. The dotted lines mark the recommended log-normal range (0.44-1.61).
+    to `prescription.json` as a check. The dotted lines mark the recommended log-normal range (0.35-1.81).
   - The signal-region spectrum for the lowered endpoint, from the same samples. It uses the model's RMCPower and
     RMCEndpoint templates, morphed as Combine does. Its 68% band is split into the rate part (the yield factor) and
     the shape part.
-  - The shape part is compared with the power-law shape of the recommendation (RMCPower alone, width 1.05). The two
-    widths are similar (event-weighted rms 2.6% vs 2.4%). However, the lowered endpoint makes the e- shape harder
-    in the signal region, so the CR shape band is offset from nominal: +7% to +54% at 102.0-102.2 MeV/c, vs -11% to
-    +22% for the power law. In power-law units the offset is theta = +1.6 on top of a +-1.15 spread. The power law
-    centered on nominal therefore does not cover it. The rate uncertainty dominates the yield in every bin.
+  - The shape part is compared with the power-law shape of the recommendation (RMCPower alone, width 1.15). The two
+    widths are similar (event-weighted rms 1.5% vs 1.1%). However, the lowered endpoint makes the e- shape harder
+    in the signal region, so the CR shape band is offset from nominal: +3% to +28% at 102.0-102.2 MeV/c, vs -9% to
+    +7% for the power law. The power law centered on nominal therefore does not cover it. The rate uncertainty dominates the yield in every bin.
 - `rmc_sr_recommendation`: the signal-region external RMC with the final recommendation, as the signal-region fit
   will use it.
-  - Rate: the asymmetric lnN (0.44/1.61).
-  - Shape: the RMCPower variation, shape only, with a Gaussian prior of width 1.05 on theta (n = 2 +- 0.52).
+  - Rate: the asymmetric lnN (0.35/1.81).
+  - Shape: the RMCPower variation, shape only, with a Gaussian prior of width 1.15 on theta (n = 2 +- 0.57).
   - Both are sampled with Combine's interpolations: vertical template morphing for the shape, and the asymmetric lnN
     interpolation for the rate.
-  - The plot shows the nominal with the combined 68% band and the power-law shape up/down (theta = +-1.05). The ratio panel separates
-    the rate-only and shape-only bands. The rate dominates; the shape adds about +-10-20% at the highest momenta.
+  - The plot shows the nominal with the combined 68% band and the power-law shape up/down (theta = +-1.15). The ratio panel separates
+    the rate-only and shape-only bands. The rate dominates; the shape adds about +-5-10% at the highest momenta.
 
 The control region is Asimov data, so the plots show the expected constraint, not a measurement.

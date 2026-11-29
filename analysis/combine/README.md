@@ -386,16 +386,19 @@ N_SR = N_CR(measured) x f_ext x [SR / CR](spectrum):
   expressed with the RMCPower variation: the prior width on its parameter that reproduces their (event-weighted)
   spread, taken as the largest over the 68% CL range of the momentum loss, and the fraction of the spread it captures.
 
-**Reading the result** (set 75 with the Run 1A inputs, 2026-10-18):
+**Reading the result** (set 75 with the Run 1A reduced tracker inputs, `r0102`, 2026-11-25; the nominal tracker
+result of 2026-10-18 is kept in `rmc_studies/mumem_75_nominal_tracker/`):
 
-- Normalization: lnN 0.44/1.61 on the signal-region RMC. The control region measures the rate to 7%; the
+- Normalization: lnN 0.35/1.81 on the signal-region RMC (nominal tracker: 0.44/1.61). The control region (152 RMC
+  events, 239 with the nominal tracker) measures the rate to 9% (7%); the
   extrapolation to p > 100 MeV/c dominates.
 - Shape: the Mu2eEvtAna RMCPower variation (n = 2 +- 0.5 at theta = +-1), shape only in the channel, with a unit
-  Gaussian prior (width 1.05, i.e. n = 2 +- 0.52; 0.68 if the endpoint is known). It captures >= 90% of the shape
+  Gaussian prior (width 1.15, i.e. n = 2 +- 0.57; 0.82 if the endpoint is known; nominal tracker 1.05 and 0.68). It
+  captures >= 92% of the shape
   spread, about as much as the leading principal component; the endpoint variation describes the same shape but is
   one-sided. Smooth the RMCPower templates in the signal region (the MC is sparse), e.g. with a fit as in
   `build_model.py`.
-- Not included: the MC statistical uncertainty of the signal-region RMC yield (+-28% from the 13 events), which the
+- Not included: the MC statistical uncertainty of the signal-region RMC yield (+-33% from the 9 events; +-28% from 13 with the nominal tracker), which the
   analysis carries separately.
 - The checks compare the model with the MC variation factors, flag a momentum loss at the edge of its range, a
   posterior at the edge of the scanned power range, and a signal region with fewer than 5 MC events.
