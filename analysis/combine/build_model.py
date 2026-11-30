@@ -48,6 +48,15 @@ Environment (defaults of the options, as used by the macro-based workflow):
   FIT_TAIL_MODEL[_DIO]       convolution (default) or none
   FIT_SHAPE_SETS[_<COMP>]    comma-separated sets whose summed histograms give the shape (the rate stays the set's)
   FIT_CONTROL_SETS[_COSMIC]  sets added to the cosmic shape fit (default: set + 1000)
+  FIT_SHAPE_RANGE[_<COMP>]   "LO,HI": momentum range of a fitted shape in the signal, CRV- and time-inverted channels
+                             (default: the channel range). It may extend beyond the channel, in whole bins: the
+                             function is fit over LO-HI, then truncated to the channel (normalized there), and the
+                             rate stays the channel's; e.g. FIT_SHAPE_RANGE_RMC_EXT="97,110" for mumem. Not for
+                             templates or Chebychev shapes (cosmic, pbar, rpc), which map the range onto [-1, 1].
+                             The shape sets must populate the wider range: most signal-region sets cut on the
+                             channel momentum (set 20: p > 100), so take the shape from a set without that cut, e.g.
+                             FIT_SHAPE_SETS_RMC_EXT=10 (set 20 without its 100-110 window) for set 20
+  FIT_CI_SHAPE_RANGE[_<COMP>] the same for the charge-inverted channels
   <COMP>: SIGNAL DIO COSMIC RPC_EXT RPC_INT PBAR RMC_EXT RMC_INT, and RMC_EXT_0N ... RMC_INT_1N for mu- --> e+
 """
 
@@ -216,6 +225,8 @@ def analytic_pdf(process, component, region, obs, name):
             # Gaussian plus linear term (4 parameters, whose width sat at its lower bound and whose fits landed in
             # different minima for nearly identical selections), with stable parameters away from their limits
             return ("endpoint", 1)
+
+        # hybrid exp-poly PDF
         x0 = ROOT.RooRealVar(f"{name}_x0", "Low threshold edge", 94. if region.charge_inverted else 96.)
         x0.setConstant(True)
         alpha = ROOT.RooRealVar(f"{name}_alpha", "Low-edge turn-on power", 1.915, 0.1, 4.0)
@@ -231,6 +242,37 @@ def analytic_pdf(process, component, region, obs, name):
     return None
 
 
+def shape_fit_range(region, component):
+    """(lo, hi) of a component's shape fit in a region from FIT_SHAPE_RANGE[_<COMP>] (FIT_CI_SHAPE_RANGE[_<COMP>] for
+    charge-inverted channels), or None for the channel range."""
+    prefix = "CI_SHAPE_RANGE" if region.charge_inverted else "SHAPE_RANGE"
+    value = env_setting(prefix, component)
+    if not value:
+        return None
+    try:
+        lo, hi = (float(x) for x in value.replace(",", " ").split())
+    except ValueError:
+        sys.exit(f"build_model.py: FIT_{prefix}[_{component.upper()}]='{value}' is not 'LO,HI'")
+    if lo >= hi:
+        sys.exit(f"build_model.py: FIT_{prefix}[_{component.upper()}]: empty range {lo:g}-{hi:g}")
+    return lo, hi
+
+
+def shape_edges(edges, shape_range):
+    """The channel bin edges extended by bins of BIN_WIDTH to cover a shape fit range reaching beyond the channel."""
+    if shape_range is None:
+        return edges
+    lo, hi = min(shape_range[0], edges[0]), max(shape_range[1], edges[-1])
+    out = np.round(np.arange(lo, hi + BIN_WIDTH / 2, BIN_WIDTH), 6)
+    if not all(np.isclose(out, x).any() for x in edges) or not np.isclose(out[-1], hi):
+        sys.exit(f"build_model.py: shape range {shape_range[0]:g}-{shape_range[1]:g} is not aligned with the "
+                 f"{BIN_WIDTH:g} MeV/c bins of the channel {edges[0]:g}-{edges[-1]:g}")
+    return out
+
+
+SHAPE_RANGES = {}  # {(channel, component): (lo, hi)}: the fitted shapes with a shape fit range (FIT_SHAPE_RANGE)
+
+
 def fit_shape(function, fit_hists, rate, binned, fit_range=None):
     if isinstance(function, tuple):
         name, order = function
@@ -239,22 +281,52 @@ def fit_shape(function, fit_hists, rate, binned, fit_range=None):
 
 
 def component_shape(args, samples, region, component, edges, obs, channel):
-    """(shape, rate histogram) of one process in one channel, or None if it has no expected events."""
+    """(shape, rate histogram) of one process in one channel, or None if it has no expected events. A fitted shape
+    uses the component's shape fit range (shape_fit_range), by default the channel range."""
+    shape_range = shape_fit_range(region, component)
+    result = _component_shape(args, samples, region, component, edges, obs, channel, shape_range)
+    if shape_range is not None and result is not None:
+        label = f"{channel}/{component}"
+        if isinstance(result[0], mc.Fit):
+            SHAPE_RANGES[(channel, component)] = shape_range
+            print(f"  {label}: shape fit in {shape_range[0]:g}-{shape_range[1]:g} MeV/c, truncated to the channel "
+                  f"{region.xmin:g}-{region.xmax:g}")
+        else:
+            print(f"  {label}: WARNING: shape range {shape_range[0]:g}-{shape_range[1]:g} ignored: the shape is a "
+                  "template, not a fit")
+    return result
+
+
+def _component_shape(args, samples, region, component, edges, obs, channel, shape_range):
     process, sel = args.process, region.selection
     key = args.process if component == "signal" else component
     hist = lambda s, var="obs": samples[key].hist(f"trk_{s}/{var}")
     in_channel = lambda s: mc.rebin_to(hist(s), edges)
+    wide_edges = shape_edges(edges, shape_range)
+    in_shape = lambda s: mc.rebin_to(hist(s), wide_edges)
     h = in_channel(sel)
     rate_hist = h
     label = f"{channel}/{component}"
 
+    # shape_hists: the shape histograms in the channel (templates); fit_hists: the same over the shape fit range (fits)
     shape_sets = env_sets("SHAPE_SETS", component)
     shape_hists = [in_channel(s) for s in shape_sets] if shape_sets else [h]
+    fit_hists = [in_shape(s) for s in (shape_sets or [sel])]
     if component == "cosmic":
         control_sets = env_sets("CONTROL_SETS", component)
         if not control_sets and not region.crv_inverted:
             control_sets = [sel + CRV_INVERTED]
         shape_hists = shape_hists + [in_channel(s) for s in control_sets]
+        fit_hists = fit_hists + [in_shape(s) for s in control_sets]
+    if len(wide_edges) != len(edges):
+        # the shape sets must populate the range beyond the channel: a set with a momentum cut at the channel edge
+        # (e.g. set 20, p > 100) leaves it empty, and the fit there is meaningless
+        outside = sum(mc.hist.integral(x) for x in fit_hists) - sum(mc.hist.integral(mc.rebin_to(x, edges))
+                                                                    for x in fit_hists)
+        if outside <= 0.:
+            sys.exit(f"build_model.py: {label}: the shape sets {shape_sets or [sel]} have no entries in the shape "
+                     f"range {shape_range[0]:g}-{shape_range[1]:g} beyond the channel {edges[0]:g}-{edges[-1]:g}: "
+                     "take the shape from sets without the channel's momentum cut (FIT_SHAPE_SETS_<COMP>)")
 
     rate = mc.hist.integral(h)
     if component == "cosmic" and rate <= 0.:
@@ -273,14 +345,19 @@ def component_shape(args, samples, region, component, edges, obs, channel):
         if not args.functions and pdf_type in ("auto", "analytic"):
             return mc.Template(h, shape=shape_hists), rate_hist
         if pdf_type in ("auto", "analytic", "cb"):
-            return mc.Fit("dscb", shape_hists, rate=h, binned=binned,
-                          fit_range=(region.xmin, min(region.xmax, SIGNAL_FIT_MAX[process]))), rate_hist
+            return mc.Fit("dscb", fit_hists, rate=h, binned=binned,
+                          fit_range=shape_range or (region.xmin, min(region.xmax, SIGNAL_FIT_MAX[process]))), \
+                rate_hist
     if component == "dio":
         if env_setting("TAIL_MODEL", component, "convolution").lower() == "convolution" and \
            region.xmax > DIO_TAIL_START:
             reference = mc.convolved(hist(10, "MC_GenE"), hist(10, "dP"), edges)
             h = mc.replace_tail(h, DIO_TAIL_START, reference, rel_error=0.2)
             shape_hists = [h] if not shape_sets else shape_hists
+            if shape_range is not None and pdf_type not in ("auto", "analytic"):
+                sys.exit(f"build_model.py: {label}: a shape range needs FIT_TAIL_MODEL_DIO=none (the tail "
+                         "replacement covers the channel only)")
+            fit_hists = shape_hists
             rate_hist = h
         if pdf_type in ("auto", "analytic"):
             return mc.Template(h, shape=shape_hists), rate_hist
@@ -289,24 +366,25 @@ def component_shape(args, samples, region, component, edges, obs, channel):
     if pdf_type == "hist":
         if not isinstance(rate_arg, float):
             return mc.Template(h, shape=shape_hists), rate_hist
-        return mc.Fit("uniform", shape_hists, rate=rate_arg, binned=binned), rate_hist
+        return mc.Fit("uniform", fit_hists, rate=rate_arg, binned=binned, fit_range=shape_range), rate_hist
     if pdf_type == "uniform":
-        return mc.Fit("uniform", shape_hists, rate=rate_arg, binned=binned), rate_hist
+        return mc.Fit("uniform", fit_hists, rate=rate_arg, binned=binned, fit_range=shape_range), rate_hist
     if pdf_type.startswith("poly"):
         order = int(pdf_type[4:] or 1) + 1
-        return mc.Fit("chebychev", shape_hists, rate=rate_arg, order=order, binned=binned), rate_hist
+        return mc.Fit("chebychev", fit_hists, rate=rate_arg, order=order, binned=binned, fit_range=shape_range), \
+            rate_hist
     if pdf_type == "cb":
-        return mc.Fit("dscb", shape_hists, rate=rate_arg, binned=binned), rate_hist
+        return mc.Fit("dscb", fit_hists, rate=rate_arg, binned=binned, fit_range=shape_range), rate_hist
     if pdf_type not in ("auto", "analytic"):
         sys.exit(f"build_model.py: unknown PDF type '{pdf_type}' for {component}")
 
     if pdf_type == "auto" and not component.startswith("rmc") and filled_fraction(h, edges) < SPARSE_FRACTION:
         print(f"  {label}: only {filled_fraction(h, edges):.0%} of the bins are filled, using a uniform shape")
-        return mc.Fit("uniform", shape_hists, rate=rate_arg, binned=binned), rate_hist
+        return mc.Fit("uniform", fit_hists, rate=rate_arg, binned=binned, fit_range=shape_range), rate_hist
     function = analytic_pdf(process, component, region, obs, f"{channel}_{component}_shape")
     if function is None:
         return mc.Template(h, shape=shape_hists), rate_hist
-    return fit_shape(function, shape_hists, rate_arg, binned), rate_hist
+    return fit_shape(function, fit_hists, rate_arg, binned, fit_range=shape_range), rate_hist
 
 
 #----------------------------------------------------------------------------------------------------------------------
@@ -452,7 +530,9 @@ def define_model(args, samples, regions, data=None, envelope=True):
                     if treatment == "off":
                         continue
                     up, down = rmc_spectrum_variation(samples[comp], name, region.selection)
-                    variations[name] = (mc.rebin_to(up, edges), mc.rebin_to(down, edges), "shape_only")
+                    # a fitted shape is refit to the variations over its fit range
+                    var_edges = shape.fit_edges(edges) if isinstance(shape, mc.Fit) else edges
+                    variations[name] = (mc.rebin_to(up, var_edges), mc.rebin_to(down, var_edges), "shape_only")
                 if variations:
                     shape.variations = mc.shapes.as_variations(variations)
             channel.add(comp, shape, signal=comp == "signal", title=title(args.process, comp), color=color(comp))
@@ -802,6 +882,8 @@ def run(args):
               f"# N(POT): {exposure.npot:.3e}",
               f"# Livetime: {exposure.livetime:.3e}",
               f"# N(muons): {exposure.nmuons:.3e}"]
+    for (ch, comp), (lo, hi) in sorted(SHAPE_RANGES.items()):
+        header.append(f"# Shape fit range ({ch}/{comp}): {lo:g} - {hi:g} MeV/c")
     if args.rmc_flat:
         dataset, ngen, _, (emin, emax) = RMC_FLAT[REDUCED_TRACKER]
         header.append(f"# External RMC: flat photon sample {dataset} ({emin:g}-{emax:g} MeV, N(gen) = {ngen:.3g}), "
