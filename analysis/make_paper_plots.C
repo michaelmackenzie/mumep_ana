@@ -27,6 +27,7 @@ int make_paper_plots(const bool mumem = false, TString tag = "paper_r0101") {
       plotter_->bkgs_ = {"pbar", "rpc_int", "rpc_ext", "rmc_ext_0n", "rmc_ext_1n", "rmc_int_0n", "rmc_int_1n", "cosmic", "dio"}; // only some are available
     else
       plotter_->bkgs_ = {"pbar", "rpc_int", "rpc_ext", "cosmic", "rmc_ext_0n", "rmc_ext_1n", "rmc_int_0n", "rmc_int_1n"}; // only some are available
+    apply_rmc_ext_flat(plotter_->bkgs_); // flat RMC photon sample as the external RMC (run_macro.py --rmc-flat)
     hist_mode_ = (use_2bb_) ? 2 : 1; // mode 2: beam intensity re-weighted to 2BB
   }
   if(plotter_->init("", tag)) {

@@ -31,6 +31,10 @@ Process shapes (the default PDF type 'auto', see --functions and the FIT_* envir
               power law x exponential shape
   A non-RMC background filling less than 75% of the bins is modeled as uniform.
 
+--rmc-flat (or CONVANA_RMC_FLAT=1) models the external RMC with the flat photon sample, weighted to the 0 + 1 knockout
+phase-space spectrum (samples.RMC_FLAT): one rmc_ext process in place of rmc_ext_0n and rmc_ext_1n. The sample has no
+photon spectrum variations, so RMCPower and RMCEndpoint then only apply to the internal 0n RMC.
+
 RMC with a charge-inverted control region (offset 4000): the control region measures the RMC, so its rate floats
 (rmcNorm, a free scale of every RMC process in every channel, in place of rmcN and lumi), and its photon spectrum power
 (RMCPower, shape only) has a flat prior. intN keeps the internal/external ratio. Without one, the RMC rate has the
@@ -81,7 +85,7 @@ def import_mu2ecombine():
 mc = import_mu2ecombine()
 import ROOT  # noqa: E402  (after mu2ecombine, which may extend sys.path)
 
-from samples import TARGETS, Exposure, make_samples, rate_uncertainties  # noqa: E402
+from samples import REDUCED_TRACKER, RMC_FLAT, TARGETS, Exposure, make_samples, rate_uncertainties, use_rmc_flat  # noqa: E402
 
 ROOT.gROOT.SetBatch(True)
 
@@ -146,12 +150,13 @@ def color(component):
     return colors.get(component)
 
 
-def background_components(process, region):
-    """Background processes of a region; the backgrounds follow the charge of the selected tracks."""
+def background_components(process, region, rmc_flat=False):
+    """Background processes of a region; the backgrounds follow the charge of the selected tracks. rmc_flat: the
+    external RMC is one process (rmc_ext), from the flat photon sample."""
     comps = ["dio"] if region.negative_tracks else []
     comps += ["cosmic", "rpc_ext", "rpc_int", "pbar"]
     if process == "mumep":
-        comps += ["rmc_ext_0n", "rmc_ext_1n", "rmc_int_0n", "rmc_int_1n"]
+        comps += (["rmc_ext"] if rmc_flat else ["rmc_ext_0n", "rmc_ext_1n"]) + ["rmc_int_0n", "rmc_int_1n"]
     else:
         comps += ["rmc_ext"] + (["rmc_int"] if region.charge_inverted else [])
     return comps
@@ -207,7 +212,7 @@ def analytic_pdf(process, component, region, obs, name):
                 # a broad Gaussian peaking below the range, as exp(quadratic): the fit lands far in the tail, where
                 # Gaussian bin integrals (erf differences) lose all precision
                 return ("exp_poly", 2)
-            # 0n: the spectrum falling to its endpoint, (e0 - p)^a (1 + c1 t). It fits as well as the earlier broad
+            # 0n (and rmc_ext of the flat sample, 0n + 1n): the spectrum falling to its endpoint, (e0 - p)^a (1 + c1 t). It fits as well as the earlier broad
             # Gaussian plus linear term (4 parameters, whose width sat at its lower bound and whose fits landed in
             # different minima for nearly identical selections), with stable parameters away from their limits
             return ("endpoint", 1)
@@ -391,6 +396,17 @@ def rmc_spectrum_variation(sample, name, selection):
     return up, down
 
 
+def check_rmc_flat_weights(sample, selection):
+    """Refuse flat RMC photon events left without their spectrum weight in a set: weight 1, ~10^3 times the weighted
+    events (the spectrum density is below 0.1 per MeV). Mu2eEvtAna finds the generated photon in the primary branch,
+    or, in histograms made before it read that branch (2026-11-30), only through the tracks' MC ancestry."""
+    h = sample.hist(f"evt_{selection}/event_weight_log")
+    n = h.Integral(h.FindBin(-1.), h.GetNbinsX() + 1) / sample.weight if h.GetEntries() > 0 else 0.
+    if n > 0.:
+        sys.exit(f"build_model.py: {sample.name}: {n:.0f} events of set {selection} have no RMC spectrum weight "
+                 "(weight > 0.1): remake it with Mu2eEvtAna reading the primary branch")
+
+
 def common_terms(args, model, channels, processes):
     """Rate uncertainties, the mcstat group, and frozen yield scale factors (set them with --setParameters, e.g.
     yieldScale=2 or scale_dio=0.5)."""
@@ -421,13 +437,16 @@ def define_model(args, samples, regions, data=None, envelope=True):
         channel = model.channel(ch, obs, data=data.get(ch), blind=BLIND[args.process] if region.has_signal else None)
         print(f"Channel {ch}: set {region.selection}, {region.xmin:g}-{region.xmax:g} MeV/c")
         inputs[ch] = {}
-        components = (["signal"] if region.has_signal else []) + background_components(args.process, region)
+        components = (["signal"] if region.has_signal else []) + background_components(args.process, region,
+                                                                                         args.rmc_flat)
         for comp in components:
             result = component_shape(args, samples, region, comp, edges, obs, ch)
             if result is None:
                 continue
             shape, inputs[ch][comp] = result
-            if comp in RMC_POWER_SAMPLES[args.process]:
+            if args.rmc_flat and comp == "rmc_ext":
+                check_rmc_flat_weights(samples[comp], region.selection)
+            if comp in RMC_POWER_SAMPLES[args.process] and not (args.rmc_flat and comp == "rmc_ext"):
                 variations = {}
                 for name, treatment in (("RMCPower", args.rmc_power), ("RMCEndpoint", args.rmc_endpoint)):
                     if treatment == "off":
@@ -690,6 +709,10 @@ def make_parser():
                              "only) on the 0n RMC processes of every channel: none, a unit-Gaussian (constrained) or "
                              "a flat (free) prior; auto (default): free with a charge-inverted control region, which "
                              "measures it, and off otherwise")
+    parser.add_argument("--rmc-flat", action=argparse.BooleanOptionalAction, default=None,
+                        help="model the external RMC with the weighted flat photon sample: one rmc_ext process "
+                             "(0n + 1n) in place of rmc_ext_0n and rmc_ext_1n, without RMCPower/RMCEndpoint "
+                             "variations (default: CONVANA_RMC_FLAT)")
     parser.add_argument("--range", type=float, nargs=2, default=None, metavar=("LO", "HI"),
                         help="restrict the signal-region channels to this momentum range (moved to the nearest bin "
                              "edges), keeping the full-range shapes of the MC processes")
@@ -726,6 +749,10 @@ def parse_args(argv=None):
     args.rmc_floating = any((x // 1000) & (CHARGE_INVERTED // 1000) for x in offsets + selections)
     if args.rmc_power == "auto":
         args.rmc_power = "free" if args.rmc_floating else "off"
+    args.rmc_flat = use_rmc_flat(args.rmc_flat)
+    if args.rmc_flat and (args.rmc_power != "off" or args.rmc_endpoint != "off"):
+        print("build_model.py: WARNING: the flat RMC photon sample has no RMCPower/RMCEndpoint variations: they apply "
+              "only to the internal 0n RMC, and the external RMC spectrum shape is fixed")
     return args
 
 
@@ -738,7 +765,7 @@ def run(args):
         exposure.reference = args.reference
     if args.data in ("mds3c", "mds3d") and exposure_name != args.data:
         print(f"build_model.py: WARNING: the {args.data} data with the {exposure_name} exposure")
-    samples = make_samples(exposure, args.hist_path)
+    samples = make_samples(exposure, args.hist_path, rmc_flat=args.rmc_flat)
     print(exposure, f"signal reference {exposure.reference:.1e}")
     args.figure_label = figure_label(exposure)
 
@@ -775,6 +802,10 @@ def run(args):
               f"# N(POT): {exposure.npot:.3e}",
               f"# Livetime: {exposure.livetime:.3e}",
               f"# N(muons): {exposure.nmuons:.3e}"]
+    if args.rmc_flat:
+        dataset, ngen, _, (emin, emax) = RMC_FLAT[REDUCED_TRACKER]
+        header.append(f"# External RMC: flat photon sample {dataset} ({emin:g}-{emax:g} MeV, N(gen) = {ngen:.3g}), "
+                      "Plestid 0n + 1n weights")
     if exposure.target:
         header.append(f"# Stopping target: {exposure.target} ({exposure.nmuons_per_pot:.4e} stops/POT, OnSpill "
                       f"signal and DIO: {samples['mumem'].name}, {samples['dio'].name})")

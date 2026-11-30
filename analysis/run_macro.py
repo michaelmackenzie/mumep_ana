@@ -10,6 +10,7 @@ root.exe -q -b '<macro>.C(<args>)':
     ./run_macro.py --exposure mds3c 'make_plots.C(true, {75}, "mds3c")'
     ./run_macro.py --target st49hole1to5 'optimize_selection_fast.C(true, 81, false, "st49hole1to5", 1e3)'
     cd combine; ../run_macro.py 'make_selection_hists.C("40", "trk_qual > 0.9", "selection_hists/qual_0p9")'
+    ./run_macro.py --rmc-flat 'make_plots.C(false, {40})'   # external RMC from the flat photon sample
 
 The macros check that the exposure, 2BB setting, and target their tag/arguments name match the ones set here
 (init_physics, check_dataset_exposure), so a mismatched --exposure, --2bb, or --target fails instead of
@@ -37,6 +38,9 @@ def main():
     parser.add_argument("--target", default=None, help="stopping-target design of samples.TARGETS")
     parser.add_argument("--nominal-tracker", action="store_true",
                         help="use the nominal tracker samples instead of the reduced tracker ones")
+    parser.add_argument("--rmc-flat", action=argparse.BooleanOptionalAction, default=None,
+                        help="model the external RMC with the weighted flat photon sample (one rmc_ext component, "
+                             "samples.RMC_FLAT) instead of the 0n/1n samples (default: CONVANA_RMC_FLAT)")
     args = parser.parse_args()
 
     match = re.fullmatch(r"\s*([^()\s]+\.C)\s*(?:\((.*)\))?\s*", args.macro, re.S)
@@ -53,9 +57,10 @@ def main():
 
     if ROOT.gROOT.LoadMacro(path) != 0:
         sys.exit(f"run_macro.py: failed to load {path}")
-    samples.export_to_root(exposure, reduced_tracker=not args.nominal_tracker)
+    samples.export_to_root(exposure, reduced_tracker=not args.nominal_tracker, rmc_flat=args.rmc_flat)
     tracker = "nominal" if args.nominal_tracker else "reduced"
-    print(f"run_macro.py: datasets from samples.py for {exposure} ({tracker} tracker)", flush=True)
+    rmc = "flat photon sample" if samples.use_rmc_flat(args.rmc_flat) else "0n/1n samples"
+    print(f"run_macro.py: datasets from samples.py for {exposure} ({tracker} tracker, external RMC: {rmc})", flush=True)
 
     function = os.path.splitext(os.path.basename(path))[0]
     error = ctypes.c_int(0)

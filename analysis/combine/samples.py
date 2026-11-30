@@ -95,6 +95,16 @@ DATASETS = {
 }
 # mu- --> e- keeps a single component per RMC source, taken from the 0 neutron knockout sample
 ALIASES = {"rmc_ext": "rmc_ext_0n", "rmc_int": "rmc_int_0n"}
+# Flat external RMC photon sample (optional, rmc_flat): photons generated flat in E_min-E_max at the aluminum stops
+# (Production FlatGamma.fcl), weighted event by event in Mu2eEvtAna (ConvAna::SetEventWeight) to the Plestid 0 + 1
+# knockout phase-space spectrum as a density (per MeV) normalized to 1 above 57 MeV. Its rate is then R(RMC, E > 57)
+# per POT, times (E_max - E_min) / N(gen). It replaces rmc_ext_0n and rmc_ext_1n with one component, rmc_ext, of both
+# knockout channels. The photons are generated above 70 MeV only: it is complete for tracks above ~70 MeV/c.
+# tracker: (dataset, N(generated), events in the full dataset, (E_min, E_max) in MeV), None if not simulated
+RMC_FLAT = {
+    True:  ("fgam0b1s5r0102", 1e9, 1266937, (70., 102.)),
+    False: None,
+}
 # MDS ensembles (1BB, unweighted): dataset and events in the full dataset
 DATA = {
     "data_mds3c": ("mds3cb1s5r0100", 4921433),
@@ -179,6 +189,7 @@ def rates_per_pot(nmuons_per_pot):
     rate_rpc = phys.run1a.pion_stops_per_pot * phys.rpc_br * phys.run1a.pion_survive_frac
     return {
         "signal":        f_cap * nmuons_per_pot,
+        "rmc":           rate_rmc,   # all knockout channels above 57 MeV: the flat sample (RMC_FLAT)
         "cosmic":        1.,
         "dio_95":        (1. - f_cap) * nmuons_per_pot * phys.dio_frac_above_95,
         "rmc_0n_80":     rate_rmc_0n_80,
@@ -202,6 +213,8 @@ class DatasetInfo:
     path:    histogram directory
     kind:    "signal", "background", or "data"
     per_livetime: the yield scales with the livetime (cosmic rays) instead of N(POT)
+    erange:  (E_min, E_max) of a sample generated flat and weighted by a spectrum density: the flat PDF factor
+             E_max - E_min, which isn't in the event weights; None otherwise
     """
     dataset: str
     ngen: float
@@ -210,10 +223,12 @@ class DatasetInfo:
     path: str
     kind: str = "background"
     per_livetime: bool = False
+    erange: tuple = None
 
     def norm(self):
         """Expected yield per generated event per POT (per s of livetime for the cosmic rays), as DatasetInfo_t::norm."""
-        return self.rate / self.ngen
+        width = (self.erange[1] - self.erange[0]) if self.erange else 1.
+        return self.rate * width / self.ngen
 
 
 def hist_paths(hist_path=None, target_hist_path=None):
@@ -223,11 +238,29 @@ def hist_paths(hist_path=None, target_hist_path=None):
             target_hist_path or os.environ.get("CONVANA_TARGET_HIST_PATH") or TARGET_HIST_PATH)
 
 
-def dataset_info(exposure, reduced_tracker=None, hist_path=None, target_hist_path=None):
+def env_flag(name, default=False):
+    """Boolean flag from the environment (1/true/yes or 0/false/no), or the default if it is not set."""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    if value.lower() in ("1", "true", "yes"):
+        return True
+    if value.lower() in ("0", "false", "no"):
+        return False
+    raise ValueError(f"unrecognized value {name}={value} (expected 1/true/yes or 0/false/no)")
+
+
+def use_rmc_flat(rmc_flat=None):
+    """Whether the flat RMC photon sample (RMC_FLAT) models the external RMC: rmc_flat, or CONVANA_RMC_FLAT if None."""
+    return env_flag("CONVANA_RMC_FLAT", False) if rmc_flat is None else bool(rmc_flat)
+
+
+def dataset_info(exposure, reduced_tracker=None, hist_path=None, target_hist_path=None, rmc_flat=None):
     """{name: DatasetInfo} of the signal, background, and data inputs at the exposure's stops per POT. With
     exposure.target, the mu- --> e- signal and the DIO are the target's samples. reduced_tracker: default
     REDUCED_TRACKER. hist_path: default CONVANA_HIST_PATH, or DEFAULT_HIST_PATH. target_hist_path: default
-    CONVANA_TARGET_HIST_PATH, or TARGET_HIST_PATH."""
+    CONVANA_TARGET_HIST_PATH, or TARGET_HIST_PATH. rmc_flat: the external RMC is the flat photon sample (RMC_FLAT),
+    a single rmc_ext component in place of rmc_ext_0n and rmc_ext_1n (default: CONVANA_RMC_FLAT)."""
     reduced_tracker = REDUCED_TRACKER if reduced_tracker is None else reduced_tracker
     hist_path, target_path = hist_paths(hist_path, target_hist_path)
     rates = rates_per_pot(exposure.nmuons_per_pot)
@@ -239,20 +272,29 @@ def dataset_info(exposure, reduced_tracker=None, hist_path=None, target_hist_pat
         (signal, signal_gen, signal_events), (dio, dio_gen, dio_events), _ = TARGETS[exposure.target]
         infos["mumem"] = DatasetInfo(signal, signal_gen, signal_events, rates["signal"], target_path, "signal")
         infos["dio"] = DatasetInfo(dio, dio_gen, dio_events, rates["dio_95"], target_path)
-    for alias, name in ALIASES.items():
+    aliases = dict(ALIASES)
+    if use_rmc_flat(rmc_flat):
+        if RMC_FLAT[reduced_tracker] is None:
+            raise ValueError(f"no flat RMC photon sample for the {'reduced' if reduced_tracker else 'nominal'} tracker")
+        dataset, ngen, nevents, erange = RMC_FLAT[reduced_tracker]
+        for name in ("rmc_ext_0n", "rmc_ext_1n"):
+            del infos[name]
+        del aliases["rmc_ext"]
+        infos["rmc_ext"] = DatasetInfo(dataset, ngen, nevents, rates["rmc"], hist_path, erange=erange)
+    for alias, name in aliases.items():
         infos[alias] = infos[name]
     for name, (dataset, nevents) in DATA.items():
         infos[name] = DatasetInfo(dataset, 1., nevents, 1., hist_path, "data")
     return infos
 
 
-def make_samples(exposure, hist_path=None, target_hist_path=None, reduced_tracker=None):
+def make_samples(exposure, hist_path=None, target_hist_path=None, reduced_tracker=None, rmc_flat=None):
     """{name: Sample} of the signal, background, and data inputs (dataset_info), normalized to the exposure. The
-    signal is normalized to exposure.reference. The data are unweighted 1BB inputs."""
+    signal is normalized to exposure.reference. The data are unweighted 1BB inputs. rmc_flat: see dataset_info."""
     Sample = _import_mu2ecombine().Sample
     samples = {}
     by_info = {}  # aliases share one Sample
-    for name, info in dataset_info(exposure, reduced_tracker, hist_path, target_hist_path).items():
+    for name, info in dataset_info(exposure, reduced_tracker, hist_path, target_hist_path, rmc_flat).items():
         if id(info) in by_info:
             samples[name] = by_info[id(info)]
             continue
@@ -269,11 +311,12 @@ def make_samples(exposure, hist_path=None, target_hist_path=None, reduced_tracke
     return samples
 
 
-def export_to_root(exposure, reduced_tracker=None, hist_path=None, target_hist_path=None):
+def export_to_root(exposure, reduced_tracker=None, hist_path=None, target_hist_path=None, rmc_flat=None):
     """Set up the ROOT analysis macros (loaded beforehand) for the exposure: the exposure of physics.C, the histogram
     directories of defaults.C (hist_paths), and, if datasets.C is loaded, its datasets_ map (dataset_info). The macros
     apply N(POT) or the livetime, and the signal branching fraction, themselves; their init_physics(tag) checks that the
-    tag names this exposure. Run the macros through ../run_macro.py, which calls this."""
+    tag names this exposure. rmc_flat (see dataset_info) also sets datasets.C's rmc_ext_flat_. Run the macros through
+    ../run_macro.py, which calls this."""
     import ROOT
     if not hasattr(ROOT, "init_physics"):
         raise RuntimeError("export_to_root: load physics.C (or a macro including it) into ROOT first")
@@ -289,9 +332,11 @@ def export_to_root(exposure, reduced_tracker=None, hist_path=None, target_hist_p
     ROOT.gROOT.ProcessLine(" ".join(f"{k} = {cpp(v)};" for k, v in values.items()) + " hist_path_ = hist_path_str_.Data();")
     if hasattr(ROOT, "datasets_"):
         ROOT.datasets_.clear()
-        for name, info in dataset_info(exposure, reduced_tracker, hist_path, target_path).items():
-            ROOT.datasets_[ROOT.TString(name)] = ROOT.DatasetInfo_t(info.ngen, info.nevents or 0, 0., 1., info.rate,
-                                                                    info.dataset)
+        for name, info in dataset_info(exposure, reduced_tracker, hist_path, target_path, rmc_flat).items():
+            emin, emax = info.erange or (0., 1.)   # DatasetInfo_t::norm applies emax - emin
+            ROOT.datasets_[ROOT.TString(name)] = ROOT.DatasetInfo_t(info.ngen, info.nevents or 0, float(emin),
+                                                                    float(emax), info.rate, info.dataset)
+        ROOT.gROOT.ProcessLine(f"rmc_ext_flat_ = {'true' if use_rmc_flat(rmc_flat) else 'false'};")
 
 
 def rate_uncertainties(model, rmc_floating=False):

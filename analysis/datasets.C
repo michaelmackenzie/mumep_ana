@@ -17,6 +17,7 @@ const char* hist_func_    = "cnv_ana"; // for histogram file naming
 bool        combine_rpc_  = true  ; // Combine RPC samples into one label
 bool        combine_rmc_  = false ; // Combine RMC samples into one label
 bool        do_knockouts_ = false ; // Separate distict RMC knockout channels
+bool        rmc_ext_flat_ = false ; // External RMC from the flat photon sample (one rmc_ext component), set by samples.py
 
 // Check that samples.py filled the dataset list
 bool require_dataset_info() {
@@ -57,6 +58,23 @@ bool split_rmc_knockout(const TString process) {
 std::vector<TString> rmc_components(const TString process, const TString base) {
   if(split_rmc_knockout(process)) return {base + "_0n", base + "_1n"};
   return {base};
+}
+
+// Replace the knockout-split external RMC components (rmc_ext_0n, rmc_ext_1n) of a process list by the single
+// flat-sample component (rmc_ext) when rmc_ext_flat_ is set (run_macro.py --rmc-flat)
+void apply_rmc_ext_flat(std::vector<TString>& names) {
+  if(!rmc_ext_flat_) return;
+  std::vector<TString> out;
+  bool added = false;
+  for(const auto& name : names) {
+    if(name == "rmc_ext_0n" || name == "rmc_ext_1n" || name == "rmc_ext") {
+      if(!added) out.push_back("rmc_ext");
+      added = true;
+    } else {
+      out.push_back(name);
+    }
+  }
+  names = out;
 }
 
 // Knockout label ("0n"/"1n") of a component name, "" if it isn't knockout-split
