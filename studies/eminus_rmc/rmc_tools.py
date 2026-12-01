@@ -63,11 +63,12 @@ def chi2_levels(ax, levels=((1., "68% CL"), (3.84, "95% CL")), x=None):
         ax.text(ax.get_xlim()[0] if x is None else x, level, f" {text}", va="bottom", fontsize=10, color="#5C5C5C")
 
 
-def save(fig, name, label_axes=(), status="Simulation", formats=("pdf", "png")):
-    """Save the figure in figures/, adding the Mu2e label to label_axes."""
+def save(fig, name, label_axes=(), status="Simulation", formats=("pdf", "png"), subdir=None):
+    """Save the figure in figures/ (or figures/<subdir>/), adding the Mu2e label to label_axes."""
     for ax in label_axes:
         mu2e_label(ax, status)
-    FIG_DIR.mkdir(parents=True, exist_ok=True)
+    fig_dir = FIG_DIR / subdir if subdir else FIG_DIR
+    fig_dir.mkdir(parents=True, exist_ok=True)
     for ext in formats:
-        fig.savefig(FIG_DIR / f"{name}.{ext}", dpi=150)
-    print(f">>> Saved {FIG_DIR / name}.{{{','.join(formats)}}}")
+        fig.savefig(fig_dir / f"{name}.{ext}", dpi=150)
+    print(f">>> Saved {fig_dir / name}.{{{','.join(formats)}}}")

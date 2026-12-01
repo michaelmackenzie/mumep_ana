@@ -102,7 +102,7 @@ def read_summary(path):
 def run_test(work, test, target, force):
     _, sets, selection, categories, crv = TESTS[test]
     log = os.path.join(work, "logs", f"{test}_{target}.log")
-    if not force and all(x is not None for x in read_summary(summary_path(work, test, target))):
+    if not force and read_summary(summary_path(work, test, target))[1] is not None:  # mumem: no envelope limit
         print(f"{test}_{target}: done earlier, reusing", flush=True)
         return 0
     cmd = [sys.executable, os.path.join(HERE, "selection_test.py"), selection, test, "-p", "mumem", "-s", sets,
